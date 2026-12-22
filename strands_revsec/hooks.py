@@ -12,6 +12,9 @@ What it does, with nothing else to change in the agent:
     Security check (instructions aimed at the model, secrets, personal data).
     A stopped prompt never reaches the model or the conversation; a stopped
     tool result is replaced with one saying it was withheld;
+  * RevSec is told which tools each MCP server offers the agent (name,
+    description and parameters), before the model sees them, so a tool that
+    changed after the server was approved is noticed;
   * the agent is put in RevSec's agent registry on its first request, with
     the model and tools it was built with.
 
@@ -36,6 +39,7 @@ from revsec import agent as _agent
 from revsec import checks as _checks
 from revsec import mcp as _mcp
 from revsec import tools as _tools
+from revsec import toolset as _toolset
 from strands.hooks import (
     AfterToolCallEvent,
     BeforeInvocationEvent,
@@ -48,7 +52,7 @@ from strands.hooks import (
 from strands.tools.mcp import MCPAgentTool
 
 from strands_revsec._version import __version__
-from strands_revsec.mcp import identity_of
+from strands_revsec.mcp import identity_of, sign_in_of
 
 try:                                    # Strands' named hook orders (interventions and later)
     from strands.hooks import HookOrder
@@ -188,6 +192,28 @@ class RevSecHooks(HookProvider):
         sid = getattr(agent, "session_id", None)
         return str(uuid.uuid5(_SESSION_NAMESPACE, str(sid))) if sid else None
 
+    # ── the tools its MCP servers offer ───────────────────────────────────
+
+    async def _report_mcp_tools(self, agent: Any) -> None:
+        """Tell RevSec what each MCP server's tools are, as this agent was given them, and how the agent signs in to
+        the server (by name only: the header its key travels in). Sent once for each server, then again only when
+        they change (``revsec.toolset``). Never raises, never stops a request."""
+        if not (_mcp._config.enabled and _mcp._config.report_mcp_tools):
+            return
+        try:
+            offered: Dict[int, Tuple[Any, List[Any]]] = {}
+            registry = getattr(getattr(agent, "tool_registry", None), "registry", None) or {}
+            for tool in list(registry.values()):
+                if isinstance(tool, MCPAgentTool):
+                    offered.setdefault(id(tool.mcp_client), (tool.mcp_client, []))[1].append(tool.mcp_tool)
+            for client, tools in offered.values():
+                ident = identity_of(client)
+                await _toolset.report(server=ident["server"], tools=tools, server_url=ident.get("server_url"),
+                                      package=ident.get("package"), transport=ident.get("transport"),
+                                      agent_id=self.agent_id, sign_in=sign_in_of(client))
+        except Exception as e:  # noqa: BLE001
+            logger.warning("RevSec was not told which tools the agent's MCP servers offer: %s", e)
+
     # ── the request, before the model ─────────────────────────────────────
 
     async def _before_request(self, event: BeforeInvocationEvent) -> None:
@@ -195,6 +221,7 @@ class RevSecHooks(HookProvider):
         if not self._registered:
             await self.aregister_agent(models=[_model_id(agent)] if _model_id(agent) else [],
                                        tools=list(getattr(agent, "tool_names", None) or []))
+        await self._report_mcp_tools(agent)
         if not (_mcp._config.enabled and _mcp._config.check_prompts):
             return
         prompt = _user_text(event.messages)

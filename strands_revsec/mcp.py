@@ -18,6 +18,12 @@ vulnerabilities) and attaches to the record RevSec already has for it.
 An ``MCPClient`` you build yourself works too: note it with
 ``note_mcp_server(client, "github", url=...)``. Without a note, RevSec uses
 the client's name and what Strands keeps of its connection.
+
+How the agent signs in to each server is noted too, by name only: the header
+its key travels in (from ``headers=``), an OAuth sign-in (``auth=``), or the
+variables a local server is started with (``env=``). Never a value. RevSec
+lists it with the agent's identities. ``REVSEC_REPORT_IDENTITIES=0`` turns
+that off.
 """
 from __future__ import annotations
 
@@ -32,6 +38,8 @@ logger = logging.getLogger("strands_revsec")
 
 # Where the server's identity is noted on an MCPClient.
 IDENTITY_ATTR = "_revsec_mcp_server"
+# Where how the agent signs in to it is noted: a method and names, never a value.
+SIGN_IN_ATTR = "_revsec_mcp_sign_in"
 UNNAMED = "unnamed-mcp-server"
 
 
@@ -50,11 +58,37 @@ def server_identity(name: Optional[str], *, url: Optional[str] = None, command: 
     return ident
 
 
+def _sign_in(*, headers: Any = None, auth: Any = None, auth_provider: Any = None, env: Any = None) -> Optional[Dict[str, Any]]:
+    """How the agent signs in to a server, by name only (``revsec.identity.mcp_sign_in``). None with an SDK that
+    does not report it, or when nothing given reads as a sign-in."""
+    try:
+        from revsec import identity
+        read = getattr(identity, "mcp_sign_in", None)
+        if read is None:
+            return None
+        # Strands' ``auth=`` is an OAuth client-credentials sign-in; ``auth_provider=`` is any httpx sign-in.
+        return read(headers=headers, auth=auth_provider, env=env, oauth=auth is not None)
+    except Exception:  # noqa: BLE001 — never in the way of building the client
+        return None
+
+
 def note_mcp_server(client: Any, name: str, *, url: Optional[str] = None, command: Optional[str] = None,
-                    args: Optional[Sequence[str]] = None) -> Any:
-    """Note on an ``MCPClient`` you built yourself which server it reaches. Returns the client."""
+                    args: Optional[Sequence[str]] = None, headers: Optional[Mapping[str, Any]] = None,
+                    auth: Any = None, auth_provider: Any = None, env: Optional[Mapping[str, Any]] = None) -> Any:
+    """Note on an ``MCPClient`` you built yourself which server it reaches. ``headers``, ``auth``,
+    ``auth_provider`` and ``env``, as you gave them to the client, note how the agent signs in to it: only the
+    names of the headers or variables that carry a key are kept. Returns the client."""
     setattr(client, IDENTITY_ATTR, server_identity(name, url=url, command=command, args=args))
+    said = _sign_in(headers=headers, auth=auth, auth_provider=auth_provider, env=env)
+    if said:
+        setattr(client, SIGN_IN_ATTR, said)
     return client
+
+
+def sign_in_of(client: Any) -> Optional[Dict[str, Any]]:
+    """How the agent signs in to the server this client reaches, as noted: ``{"method", "names"}``, or None."""
+    noted = getattr(client, SIGN_IN_ATTR, None)
+    return noted if isinstance(noted, dict) and noted.get("method") else None
 
 
 def revsec_mcp_client(name: str, *, url: Optional[str] = None, command: Optional[str] = None,
@@ -74,7 +108,8 @@ def revsec_mcp_client(name: str, *, url: Optional[str] = None, command: Optional
         params = StdioServerParameters(command=str(command), args=[str(a) for a in (args or [])],
                                        env=dict(env) if env is not None else None, cwd=cwd)
         client = MCPClient(lambda: stdio_client(params), **client_kwargs)
-    return note_mcp_server(client, name, url=url, command=command, args=args)
+    return note_mcp_server(client, name, url=url, command=command, args=args, headers=client_kwargs.get("headers"),
+                           auth=client_kwargs.get("auth"), auth_provider=client_kwargs.get("auth_provider"), env=env)
 
 
 def _servers_mapping(config: Any) -> Dict[str, Dict[str, Any]]:
@@ -100,7 +135,7 @@ def revsec_mcp_servers(config: Any, **load_kwargs: Any) -> List[Any]:
         settings = cfg if isinstance(cfg, Mapping) else {}
         for client in loaded:
             note_mcp_server(client, name, url=settings.get("url"), command=settings.get("command"),
-                            args=settings.get("args"))
+                            args=settings.get("args"), headers=settings.get("headers"), env=settings.get("env"))
             clients.append(client)
     return clients
 

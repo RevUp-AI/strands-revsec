@@ -79,6 +79,12 @@ launch command (which can carry tokens).
   each server is filed under its key in the `mcpServers` config.
 - An `MCPClient` you build yourself: `note_mcp_server(client, "github", url=...)`.
 
+RevSec is also told which tools each server offers (name, description and
+parameters) and compares them with what was approved, so a tool that was added
+or reworded since goes to a person for review, and a policy with "Block: tools
+changed after approval" stops the server's calls until then. Turn this off
+with `revsec.mcp.configure(..., report_mcp_tools=False)`.
+
 Calls to an MCP client RevSec can't name are still checked as MCP calls, under
 `unnamed-mcp-server`, and a warning says how to name it.
 
